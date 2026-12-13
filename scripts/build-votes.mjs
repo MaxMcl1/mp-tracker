@@ -13,7 +13,7 @@ const DETAIL_DIR = new URL('../data/d/', import.meta.url);
 const START = '2024-07-04';
 const OUT = new URL('../data/votes.json', import.meta.url);
 const REFRESH_DAYS = 21; // re-check recent divisions, which can be corrected after publication
-const VERSION = 7;       // bump when the entry format changes, to rebuild everything
+const VERSION = 8;       // bump when the entry format changes, to rebuild everything
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function get(url, tries = 4) {
@@ -229,7 +229,7 @@ async function hansardDetail(hd, title) {
     for (let i = di - 1; i >= Math.max(0, di - 60); i--) {
       if (items[i].MemberId) continue;                      // skip speeches; procedural text has no member
       const t = textOf(items[i].Value);
-      if (substantive(t) && /^(Question put|Main Question|Motion made|Amendment proposed|Question proposed|Resolved|Ordered|That )/i.test(t)) { out.q = cut(t, 1500); break; }
+      if (substantive(t) && /^(Question put|Main Question|Motion made|Amendment proposed|Question proposed|Resolved|Ordered|That (this House|the |leave |an humble |in the opinion))/i.test(t)) { out.q = cut(t, 1500); break; }
     }
   }
   // The mover's own explanation: for a numbered amendment or new clause, the speech that moved that one;
