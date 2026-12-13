@@ -35,17 +35,21 @@ async function search(q) {
       if (m) out.push({id: m.id, name: m.nameDisplayAs, party: m.latestParty?.name, seat: it.value.name, thumb: m.thumbnailUrl});
     }
     if (!out.length && !looksLikePostcode(q)) {
-      const m = await get(`${MEMBERS}/Members/Search?Name=${encodeURIComponent(q)}&House=1&IsCurrentMember=true&take=10`);
-      for (const it of m.items || []) {
-        const v = it.value;
-        out.push({id: v.id, name: v.nameDisplayAs, party: v.latestParty?.name, seat: v.latestHouseMembership?.membershipFrom, thumb: v.thumbnailUrl});
+      // Current MPs first; if none match, fall back to anyone who has sat in the Commons.
+      for (const current of [true, false]) {
+        const m = await get(`${MEMBERS}/Members/Search?Name=${encodeURIComponent(q)}&House=1${current ? '&IsCurrentMember=true' : ''}&take=10`);
+        for (const it of m.items || []) {
+          const v = it.value;
+          out.push({id: v.id, name: v.nameDisplayAs + (current ? '' : ' (former MP)'), party: v.latestParty?.name, seat: v.latestHouseMembership?.membershipFrom, thumb: v.thumbnailUrl});
+        }
+        if (out.length) break;
       }
     }
   } catch (e) {
     status(`Couldn't reach Parliament's API (${e.message}). Try again in a moment.`);
     return;
   }
-  if (!out.length) { status(looksLikePostcode(q) ? "That postcode didn't match a constituency. Check it and try again." : 'No current MP or constituency matched that.'); return; }
+  if (!out.length) { status(looksLikePostcode(q) ? "That postcode didn't match a constituency. Check it and try again." : 'No MP or constituency matched that. Try a full postcode.'); return; }
   if (out.length === 1) { status(''); return openMember(out[0].id); }
   status(`${out.length} matches. Pick one:`);
   $('matches').innerHTML = out.map(m => `<button type="button" data-id="${esc(m.id)}"><img src="${esc(m.thumb)}" alt="" loading="lazy"><span><b>${esc(m.name)}</b><br>${esc(m.seat)} · ${esc(m.party)}</span></button>`).join('');
@@ -238,9 +242,9 @@ loaders.social = async (mp, panel) => {
   const web = list.filter(c => c.isWebAddress && safeUrl(c.line1)).map(c => ({type: c.type, url: c.line1}));
   const feeds = [];
   for (const w of web) {
-    const h = host(w.url), path = new URL(w.url).pathname;
+    const h = host(w.url), path = new URL(w.url).pathname, type = (w.type || '').toLowerCase();
     if (h === 'bsky.app' && /^\/profile\/[^/]+/.test(path)) feeds.push({kind: 'bluesky', handle: decodeURIComponent(path.split('/')[2]), url: w.url});
-    else if (MASTODON_PATH.test(path) && !/(x|twitter|facebook|instagram|threads|tiktok|youtube|linkedin)\.(com|net)$/.test(h)) feeds.push({kind: 'mastodon', host: h, user: path.match(MASTODON_PATH)[1], url: w.url});
+    else if (type === 'mastodon' && MASTODON_PATH.test(path)) feeds.push({kind: 'mastodon', host: h, user: path.match(MASTODON_PATH)[1], url: w.url});
   }
   let html = `<p class="note">Accounts listed on the MP's official Parliament profile. X, Facebook and Instagram don't allow their posts to be shown without paid or approved API access, so those are links. Bluesky and Mastodon posts are shown live where the MP lists an account.</p>`;
   html += web.length ? `<ul class="links" style="margin:12px 0">${web.map(w => `<li><a href="${esc(safeUrl(w.url))}" target="_blank" rel="noopener">${esc(w.type)}</a></li>`).join('')}</ul>`
@@ -258,17 +262,19 @@ async function bluesky(f) {
   return (d.feed || []).map(x => {
     const p = x.post, rkey = p.uri.split('/').pop();
     const repost = x.reason?.$type?.includes('reasonRepost');
-    return {text: (repost ? `Reposted @${p.author.handle}: ` : '') + (p.record?.text || ''), date: p.record?.createdAt || p.indexedAt, url: `https://bsky.app/profile/${p.author.handle}/post/${rkey}`};
+    return {text: (repost ? `Reposted @${p.author.handle}: ` : '') + (p.record?.text || (p.embed ? '(Photo, video or link post)' : '')), date: p.record?.createdAt || p.indexedAt, url: `https://bsky.app/profile/${p.author.handle}/post/${rkey}`};
   });
 }
 
 async function mastodon(f) {
   const acct = await get(`https://${f.host}/api/v1/accounts/lookup?acct=${encodeURIComponent(f.user)}`);
   const posts = await get(`https://${f.host}/api/v1/accounts/${encodeURIComponent(acct.id)}/statuses?limit=8&exclude_replies=true`);
-  return posts.map(p => { const s = p.reblog || p; return {text: (p.reblog ? `Boosted @${s.account.acct}: ` : '') + strip(s.content.replace(/<br\s*\/?>|<\/p>/g, '\n')).trim(), date: p.created_at, url: s.url}; });
+  return posts.map(p => { const s = p.reblog || p; return {text: (p.reblog ? `Boosted @${s.account.acct}: ` : '') + (strip(s.content.replace(/<br\s*\/?>|<\/p>/g, '\n')).trim() || (s.media_attachments?.length ? '(Photo or video post)' : '')), date: p.created_at, url: s.url}; });
 }
 
 // ---------- Start ----------
-const start = new URLSearchParams(location.search).get('mp');
+// Open the MP in ?mp=, else the last MP this browser looked at.
+let start = new URLSearchParams(location.search).get('mp');
+if (!start) { try { start = localStorage.getItem('mp'); } catch {} }
 if (start && /^\d+$/.test(start)) openMember(+start);
 }
