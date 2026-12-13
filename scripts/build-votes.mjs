@@ -13,7 +13,7 @@ const DETAIL_DIR = new URL('../data/d/', import.meta.url);
 const START = '2024-07-04';
 const OUT = new URL('../data/votes.json', import.meta.url);
 const REFRESH_DAYS = 21; // re-check recent divisions, which can be corrected after publication
-const VERSION = 6;       // bump when the entry format changes, to rebuild everything
+const VERSION = 7;       // bump when the entry format changes, to rebuild everything
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function get(url, tries = 4) {
@@ -89,7 +89,8 @@ async function pool(items, n, fn) {
   let i = 0;
   await Promise.all(Array.from({length: n}, async () => { while (i < items.length) { const k = i++; await fn(items[k], k); } }));
 }
-const clean = s => String(s || '').replace(/<[^>]+>/g, '').replace(/[“”"]/g, '').replace(/\s+/g, ' ').trim();
+const decode = s => s.replace(/&nbsp;|&#160;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;|&rsquo;/g, '’').replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n)).replace(/&amp;/g, '&');
+const clean = s => decode(String(s || '').replace(/<[^>]+>/g, '')).replace(/[“”"]/g, '').replace(/\s+/g, ' ').trim();
 const ymd = d => (d || '').slice(0, 10);
 
 // ---------- party splits & rebels ----------
@@ -201,7 +202,7 @@ async function describe(div) {
 // The Hansard record of each division gives the exact question put, and the debate it closed gives the
 // mover's own opening explanation ("I beg to move, That ..."). Saved per division in data/d/<id>.json and
 // loaded by the site only when someone opens a vote.
-const textOf = html => clean(String(html || '').replace(/<br\s*\/?>/gi, '\n'));
+const textOf = html => decode(String(html || '').replace(/<br\s*\/?>|<\/p>/gi, '\n').replace(/<[^>]+>/g, '')).replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, '\n').trim();
 async function hansardIndex() {
   const map = new Map();
   for (let skip = 0; skip < 5000; skip += 100) {
@@ -215,22 +216,31 @@ const debateCache = new Map();
 const debate = id => { if (!debateCache.has(id)) debateCache.set(id, get(`${HANSARD}/debates/debate/${id}.json`).catch(() => null)); return debateCache.get(id); };
 const cut = (s, n) => s.length > n ? s.slice(0, s.lastIndexOf(' ', n)) + '…' : s;
 
-async function hansardDetail(hd) {
+async function hansardDetail(hd, title) {
   const out = {h: `https://hansard.parliament.uk/Commons/${ymd(hd.Date)}/debates/${hd.DebateSectionExtId}/x`, ds: clean(hd.DebateSection)};
   const before = textOf(hd.TextBeforeVote).replace(/The House divided:?/i, '').trim();
   const deb = await debate(hd.DebateSectionExtId);
   const items = deb?.Items || [];
   const di = items.findIndex(i => i.ItemType === 'Division' && String(i.Value || '').startsWith(`${hd.Number}|`));
-  // The question put: the division's own text, else the nearest motion/amendment wording before it.
-  if (/That |Amendment|Question/i.test(before)) out.q = cut(before, 1500);
+  // The question put: the division's own text, else the nearest procedural (non-speech) motion wording before it.
+  const substantive = t => / That |^That /.test(t) && t.length > 40;
+  if (substantive(before)) out.q = cut(before, 1500);
   else if (di > 0) {
-    for (let i = di - 1; i >= Math.max(0, di - 40); i--) {
+    for (let i = di - 1; i >= Math.max(0, di - 60); i--) {
+      if (items[i].MemberId) continue;                      // skip speeches; procedural text has no member
       const t = textOf(items[i].Value);
-      if (/^(Question put|Motion made|Amendment proposed|Main Question put)|^That /i.test(t)) { out.q = cut(t, 1500); break; }
+      if (substantive(t) && /^(Question put|Main Question|Motion made|Amendment proposed|Question proposed|Resolved|Ordered|That )/i.test(t)) { out.q = cut(t, 1500); break; }
     }
   }
-  // The mover's opening explanation.
-  const mv = items.find(i => /I beg to move/i.test(i.Value || ''));
+  // The mover's own explanation: for a numbered amendment or new clause, the speech that moved that one;
+  // otherwise the speech that opened the debate.
+  const ref = amendmentRef(title);
+  const movers = items.slice(0, di > 0 ? di : items.length).filter(i => /I beg to move/i.test(i.Value || ''));
+  const num = ref?.ref.replace(/^N[CS]/, '');
+  const mv = ref
+    ? movers.find(i => new RegExp(`I beg to move,?\\s+(that\\s+)?(new clause|new schedule|amendment|lords amendment)s?\\s+${num}\\b`, 'i').test(textOf(i.Value)))
+      || movers.find(i => new RegExp(`(new clause|amendment)s?\\s+${num}\\b`, 'i').test(textOf(i.Value).slice(0, 400)))
+    : movers[0];
   if (mv) {
     out.m = cut(textOf(mv.Value), 1800);
     if (mv.AttributedTo) out.mb = clean(mv.AttributedTo);
@@ -269,7 +279,7 @@ await pool(todo, 6, async d => {
     const hd = hIndex.get(`${ymd(full.Date)}#${full.Number}`);
     if (hd) {
       try {
-        const det = await hansardDetail(hd);
+        const det = await hansardDetail(hd, full.Title || '');
         if (det.q || det.m) { withMotion++; entry.x = 1; }
         await writeFile(new URL(`${d.DivisionId}.json`, DETAIL_DIR), JSON.stringify(det));
       } catch (e) { console.warn(`hansard ${d.DivisionId}: ${e.message}`); }
