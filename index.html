@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MP Tracker</title>
+<meta name="description" content="Enter your postcode to find your MP and see how they vote, what they say in the Commons, the questions they ask, their registered interests and their social media.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,600;8..60,700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="./">MP Tracker</a>
+    <h1>What is your MP doing in Parliament?</h1>
+    <p class="lede">Enter a postcode, constituency or MP's name to see their votes, speeches, written questions, interests and social media.</p>
+    <form id="search" class="search" autocomplete="off">
+      <label for="q" class="sr">Postcode, constituency or MP name</label>
+      <input id="q" name="q" type="search" placeholder="e.g. SW1A 1AA" required>
+      <button type="submit">Find my MP</button>
+    </form>
+    <div id="matches" class="matches" hidden></div>
+    <p id="status" class="status" role="status" aria-live="polite"></p>
+  </div>
+</header>
+
+<main id="mp" class="wrap" hidden>
+  <section class="profile">
+    <img id="photo" alt="" width="120" height="120">
+    <div>
+      <h2 id="name"></h2>
+      <p id="seat" class="seat"></p>
+      <p id="synopsis" class="synopsis"></p>
+      <ul id="contact" class="links"></ul>
+    </div>
+  </section>
+
+  <section class="stats" id="stats"></section>
+
+  <nav class="tabs" role="tablist" aria-label="Activity">
+    <button role="tab" data-tab="votes" aria-selected="true">Votes</button>
+    <button role="tab" data-tab="debates">Debates</button>
+    <button role="tab" data-tab="questions">Written questions</button>
+    <button role="tab" data-tab="edms">Early day motions</button>
+    <button role="tab" data-tab="interests">Interests</button>
+    <button role="tab" data-tab="social">Social media</button>
+  </nav>
+
+  <section class="panel" id="panel-votes" role="tabpanel"></section>
+  <section class="panel" id="panel-debates" role="tabpanel" hidden></section>
+  <section class="panel" id="panel-questions" role="tabpanel" hidden></section>
+  <section class="panel" id="panel-edms" role="tabpanel" hidden></section>
+  <section class="panel" id="panel-interests" role="tabpanel" hidden></section>
+  <section class="panel" id="panel-social" role="tabpanel" hidden></section>
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <p>Data from the <a href="https://developer.parliament.uk/">UK Parliament APIs</a>, available under the <a href="https://www.parliament.uk/site-information/copyright-parliament/open-parliament-licence/">Open Parliament Licence</a>. Bluesky and Mastodon posts come from their public APIs. Not affiliated with Parliament.</p>
+  </div>
+</footer>
+<script src="app.js"></script>
+</body>
+</html>
