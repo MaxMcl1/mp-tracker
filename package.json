@@ -1,0 +1,11 @@
+{
+  "name": "mp-tracker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build-votes": "node scripts/build-votes.mjs"
+  },
+  "dependencies": {
+    "pdfjs-dist": "4.10.38"
+  }
+}

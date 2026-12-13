@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['scripts/build-votes.mjs', '.github/workflows/update-votes.yml']
+    paths: ['scripts/build-votes.mjs', 'package.json', '.github/workflows/update-votes.yml']
 
 permissions:
   contents: write
@@ -24,6 +24,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+          cache: npm
+      - run: npm ci
       - run: node scripts/build-votes.mjs
       - name: Commit if changed
         run: |

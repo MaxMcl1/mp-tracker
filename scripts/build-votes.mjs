@@ -11,7 +11,7 @@ const BILLS = 'https://bills-api.parliament.uk/api/v1';
 const START = '2024-07-04';
 const OUT = new URL('../data/votes.json', import.meta.url);
 const REFRESH_DAYS = 21; // re-check recent divisions, which can be corrected after publication
-const VERSION = 4;       // bump when the entry format changes, to rebuild everything
+const VERSION = 5;       // bump when the entry format changes, to rebuild everything
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function get(url, tries = 4) {
@@ -27,44 +27,59 @@ async function get(url, tries = 4) {
     }
   }
 }
-async function getText(url) {
-  for (let i = 1; i <= 3; i++) {
-    try {
-      const r = await fetch(url, {headers: {'User-Agent': 'Mozilla/5.0 (compatible; mp-tracker; +https://github.com/MaxMcl1/mp-tracker)', Accept: 'text/html'}});
-      if (r.ok) return r.text();
-      if (i === 3 || r.status === 404) { console.warn(`getText ${r.status} ${url}`); return null; }
-    } catch (e) { if (i === 3) console.warn(`getText ${e.message} ${url}`); }
-    await sleep(1000 * i);
-  }
-  return null;
-}
-const decode = s => s.replace(/&nbsp;|&#160;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;|&rsquo;|&#8217;/g, '’').replace(/&lsquo;|&#8216;/g, '‘').replace(/&ldquo;|&#8220;/g, '“').replace(/&rdquo;|&#8221;/g, '”').replace(/&ndash;|&#8211;/g, '–').replace(/&mdash;|&#8212;/g, '—').replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n));
-
 // "Overview of the Bill" from the government's Explanatory Notes: an official plain-English account
-// of what the bill does. Only government bills (and a few others) have them.
+// of what the bill does. publications.parliament.uk blocks GitHub's servers, so this reads the PDF copy
+// that the Bills API serves. Notes published only as links (some bills still in the Commons) are skipped.
+let pdfjs;
+async function pdfLines(buf, maxPages = 12) {
+  pdfjs ||= await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const doc = await pdfjs.getDocument({data: new Uint8Array(buf), useSystemFonts: true, isEvalSupported: false}).promise;
+  const lines = [];
+  for (let n = 1; n <= Math.min(maxPages, doc.numPages); n++) {
+    const tc = await (await doc.getPage(n)).getTextContent();
+    let cur = '', y = null;
+    for (const it of tc.items) {
+      if (y !== null && Math.abs(it.transform[5] - y) > 2) { lines.push(cur); cur = ''; }
+      cur += it.str + (it.hasEOL ? ' ' : '');
+      y = it.transform[5];
+    }
+    lines.push(cur);
+  }
+  await doc.destroy();
+  return lines.map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+}
+const ITEM = /^(\d{1,3}|[a-z]{1,3}\.|\([a-z]{1,4}\))\s/i;
+function overviewFrom(lines) {
+  const starts = lines.map((l, i) => /^Overview of the Bill$/i.test(l) ? i : -1).filter(i => i >= 0);
+  if (!starts.length) return null;
+  const paras = [];
+  for (const l of lines.slice(starts.at(-1) + 1)) {
+    if (/Explanatory Notes relate to|^\d+$|^(HL )?Bill \d+/i.test(l)) continue;          // running headers, page numbers
+    const isHeading = !ITEM.test(l) && l.length < 70 && !/[.;:,]$/.test(l) && (!paras.length || /[.;:]$/.test(paras.at(-1)));
+    if (isHeading && paras.length) break;                                                  // next section, e.g. "Policy background"
+    if (ITEM.test(l) || !paras.length) paras.push(l); else paras[paras.length - 1] += ' ' + l;
+  }
+  const out = []; let len = 0;
+  for (const p of paras.map(p => p.replace(/^\d{1,3}\s/, ''))) { if (len > 1500) break; out.push(p); len += p.length; }
+  return out.length ? out : null;
+}
 async function overview(billId) {
   const pubs = await get(`${BILLS}/Bills/${billId}/Publications`).catch(() => null);
-  const notes = (pubs?.publications || []).filter(p => p.publicationType?.name === 'Explanatory Notes')
-    .sort((a, b) => (b.displayDate || '').localeCompare(a.displayDate || ''));
-  const briefing = (pubs?.publications || []).find(p => p.publicationType?.name === 'Briefing papers')?.links?.[0]?.url || null;
+  const all = pubs?.publications || [];
+  const notes = all.filter(p => p.publicationType?.name === 'Explanatory Notes').sort((a, b) => (b.displayDate || '').localeCompare(a.displayDate || ''));
+  const briefing = all.find(p => p.publicationType?.name === 'Briefing papers')?.links?.[0]?.url || null;
+  const enLink = notes.flatMap(n => (n.links || []).map(l => l.url)).find(Boolean) || null;
   for (const n of notes) {
-    const first = (n.links || []).map(l => l.url).find(u => /\.html?$/i.test(u || ''));
-    if (!first) continue;
-    const html = await getText(first);
-    if (!html) continue;
-    const href = html.match(/<a[^>]+href="([^"]+)"[^>]*>\s*Overview of the Bill\s*</i)?.[1];
-    const page = href ? await getText(new URL(href, first).href) : html;
-    if (!page) continue;
-    const start = page.search(/Overview of the Bill/i);
-    const body = start >= 0 ? page.slice(start) : page;
-    const paras = [...body.matchAll(/<p[^>]*class="[^"]*ParaNumbered[^"]*"[^>]*>([\s\S]*?)<\/p>/gi)]
-      .map(m => decode(m[1].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim().replace(/^(\d+|[a-z]{1,3}\.|\([a-z]+\))\s+/i, m => /^\d/.test(m) ? '' : m))
-      .filter(Boolean);
-    const out = []; let len = 0;
-    for (const p of paras) { if (len > 1500) break; out.push(p); len += p.length; }
-    if (out.length) return {o: out, en: first, lib: briefing};
+    const f = (n.files || []).find(f => f.contentType === 'application/pdf' && !/large print/i.test(n.title));
+    if (!f) continue;
+    try {
+      const r = await fetch(`${BILLS}/Publications/${n.id}/Documents/${f.id}/Download`);
+      if (!r.ok) { console.warn(`EN ${billId}: HTTP ${r.status}`); continue; }
+      const o = overviewFrom(await pdfLines(await r.arrayBuffer()));
+      if (o) return {o, en: enLink, lib: briefing};
+    } catch (e) { console.warn(`EN ${billId}: ${e.message}`); }
   }
-  return {lib: briefing};
+  return {en: enLink, lib: briefing};
 }
 const overviewCache = new Map();
 
