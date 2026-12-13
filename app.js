@@ -179,7 +179,7 @@ function voteRow(mp, v, entry, data) {
       about += items.replace(/(?:<li>.*?<\/li>)+/g, m => `<ul>${m}</ul>`);
       about += `<p class="src">From the government's explanatory notes.</p>`;
     } else if (bill.l) {
-      about += `<p>${esc(bill.l.replace(/^A Bill to /i, 'It would '))}</p><p class="src">From the bill's long title. No explanatory notes are published for this bill.</p>`;
+      about += `<p>${esc(bill.l.replace(/^A Bill to /i, 'It would '))}</p><p class="src">From the bill's long title. ${bill.en ? 'Its explanatory notes are linked below.' : 'No explanatory notes are published for this bill.'}</p>`;
     }
     about += `<p class="src">${links.join(' · ')}</p></div>`;
   }

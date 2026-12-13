@@ -13,7 +13,7 @@ const DETAIL_DIR = new URL('../data/d/', import.meta.url);
 const START = '2024-07-04';
 const OUT = new URL('../data/votes.json', import.meta.url);
 const REFRESH_DAYS = 21; // re-check recent divisions, which can be corrected after publication
-const VERSION = 8;       // bump when the entry format changes, to rebuild everything
+const VERSION = 9;       // bump when the entry format changes, to rebuild everything
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function get(url, tries = 4) {
@@ -223,7 +223,9 @@ async function hansardDetail(hd, title) {
   const items = deb?.Items || [];
   const di = items.findIndex(i => i.ItemType === 'Division' && String(i.Value || '').startsWith(`${hd.Number}|`));
   // The question put: the division's own text, else the nearest procedural (non-speech) motion wording before it.
-  const substantive = t => / That |^That /.test(t) && t.length > 40;
+  const ref = amendmentRef(title), reasoned = /reasoned amendment/i.test(title);
+  const fits = t => !ref || (ref.kind === 'amend' ? /amendment/i : ref.kind === 'lords' ? /Lords/i : /clause|schedule/i).test(t);
+  const substantive = t => / That |^That /.test(t) && t.length > 40 && fits(t);
   if (substantive(before)) out.q = cut(before, 1500);
   else if (di > 0) {
     for (let i = di - 1; i >= Math.max(0, di - 60); i--) {
@@ -234,10 +236,11 @@ async function hansardDetail(hd, title) {
   }
   // The mover's own explanation: for a numbered amendment or new clause, the speech that moved that one;
   // otherwise the speech that opened the debate.
-  const ref = amendmentRef(title);
   const movers = items.slice(0, di > 0 ? di : items.length).filter(i => /I beg to move/i.test(i.Value || ''));
   const num = ref?.ref.replace(/^N[CS]/, '');
-  const mv = ref
+  const mv = reasoned
+    ? movers.find(i => /beg to move (an |the )?amendment/i.test(textOf(i.Value).slice(0, 200)))
+    : ref
     ? movers.find(i => new RegExp(`I beg to move,?\\s+(that\\s+)?(new clause|new schedule|amendment|lords amendment)s?\\s+${num}\\b`, 'i').test(textOf(i.Value)))
       || movers.find(i => new RegExp(`(new clause|amendment)s?\\s+${num}\\b`, 'i').test(textOf(i.Value).slice(0, 400)))
     : movers[0];
