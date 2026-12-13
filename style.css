@@ -76,3 +76,10 @@ h3{font:700 22px/1.2 "Source Serif 4",Georgia,serif;margin:24px 0 8px}
 
 .foot{border-top:1px solid var(--line);color:var(--muted);font-size:14px;padding:18px 0 30px}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+.flag{display:inline-block;margin-top:6px;font-size:14px;font-weight:600;color:light-dark(#7a4b00,#ffd27a);background:light-dark(#fff3d6,#3a2c0c);border-radius:6px;padding:3px 9px}
+.rebel{border-left:4px solid var(--accent);padding-left:12px!important}
+.toggle{display:flex;align-items:center;gap:10px;margin:14px 0 4px;font-weight:500;min-height:44px;cursor:pointer}
+.toggle input{width:20px;height:20px;accent-color:var(--commons)}
+.explain{color:var(--muted);font-size:15px}
+details .text b{font-weight:600}

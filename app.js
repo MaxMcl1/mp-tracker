@@ -4,6 +4,10 @@
 const MEMBERS = 'https://members-api.parliament.uk/api';
 const QUESTIONS = 'https://questions-statements-api.parliament.uk/api';
 const BSKY = 'https://public.api.bsky.app/xrpc';
+const VOTES = 'https://commonsvotes-api.parliament.uk/data';
+// Vote summaries and party splits, rebuilt daily by .github/workflows/update-votes.yml.
+// Read from raw GitHub first so a new build shows up without waiting for Pages to redeploy.
+const VOTE_DATA = ['https://raw.githubusercontent.com/MaxMcl1/mp-tracker/main/data/votes.json', 'data/votes.json'];
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -101,6 +105,77 @@ function pagedList(panel, intro, fetchPage, render, emptyMsg) {
   next();
 }
 
+// ---------- Vote data ----------
+let voteDataP = null;
+function voteData() {
+  return voteDataP ||= (async () => {
+    for (const u of VOTE_DATA) { try { return await get(u); } catch {} }
+    return {divisions: {}, bills: {}};
+  })();
+}
+
+// Same rule as scripts/build-votes.mjs: a rebel voted against the majority of their own party's MPs.
+const NO_WHIP = new Set(['Independent', 'Speaker', '']);
+function analyse(div) {
+  const p = {}, r = {};
+  for (const [list, side] of [[div.Ayes, 0], [div.Noes, 1]]) for (const m of list || []) (p[m.Party || ''] ||= [0, 0])[side]++;
+  for (const [list, side] of [[div.Ayes, 0], [div.Noes, 1]]) for (const m of list || []) {
+    const party = m.Party || '', [a, n] = p[party];
+    if (!NO_WHIP.has(party) && a + n >= 2 && a !== n && side !== (a > n ? 0 : 1)) r[m.MemberId] = party;
+  }
+  return {t: div.Title, d: ymd(div.Date), y: div.AyeCount, n: div.NoCount, p, r};
+}
+const liveDivisions = new Map();
+const division = async id => {
+  const data = await voteData();
+  if (data.divisions[id]) return data.divisions[id];
+  if (!liveDivisions.has(id)) liveDivisions.set(id, get(`${VOTES}/division/${id}.json`).then(analyse).catch(() => null));
+  return liveDivisions.get(id);
+};
+
+// Plain-English meaning of the kind of vote, from its title.
+const STAGES = [
+  [/reasoned amendment/i, 'An attempt to stop the bill at second reading by setting out reasons to reject it. Voting Aye means opposing the bill.'],
+  [/second reading/i, 'Second reading: a vote on the general principles of the bill. If it passes, the bill moves on to detailed line-by-line scrutiny.'],
+  [/third reading/i, 'Third reading: the final Commons vote on the whole bill, as amended, before it goes to the House of Lords (or for Royal Assent).'],
+  [/disagree (with|to) Lords amendment|Lords amendment|Lords reason/i, 'A vote on a change made by the House of Lords. Voting Aye to a "motion to disagree" means rejecting the Lords\' change.'],
+  [/insist/i, 'Ping-pong between the Commons and Lords: whether the Commons sticks to its position on a disputed change.'],
+  [/new clause/i, 'A proposal to add a new section to the bill. Voting Aye means supporting adding it.'],
+  [/new schedule/i, 'A proposal to add a new schedule (a detailed annex) to the bill. Voting Aye means supporting adding it.'],
+  [/stand part/i, 'Whether this clause should stay in the bill. Voting No means wanting it removed.'],
+  [/amendment/i, 'A proposed change to the wording of the bill or motion. Voting Aye means supporting the change.'],
+  [/programme motion/i, 'The timetable for debating the bill. Opponents often vote against it to argue there isn\'t enough time for scrutiny.'],
+  [/opposition day/i, 'A motion chosen by an opposition party, usually to criticise the government or press it on a policy. It isn\'t binding.'],
+  [/ten minute rule/i, 'Whether a backbench MP may introduce a new bill under the ten minute rule. These rarely become law.'],
+  [/^\s*draft |regulations|order 20\d\d/i, 'Approval of secondary legislation: detailed rules made by ministers under powers in an existing Act.'],
+  [/closure motion/i, 'A motion to end the debate and force an immediate vote.'],
+  [/sit in private/i, 'A procedural motion to exclude the public, often used to delay or disrupt proceedings.'],
+  [/king's speech/i, 'A vote on the King\'s Speech, the government\'s programme for the new session.'],
+  [/ways and means|money resolution|rates of .* duty|budget/i, 'A financial or tax resolution that allows the government to raise money or spend it under a bill.'],
+];
+const explain = title => (STAGES.find(([re]) => re.test(title)) || [, ''])[1];
+const partyKey = name => String(name || '').replace(/\s*\(Co-op\)/i, '');
+
+function voteRow(mp, v, entry, data) {
+  const how = v.teller ? ['Teller', 'neutral'] : v.aye ? ['Aye', 'aye'] : v.no ? ['No', 'no'] : ['—', 'neutral'];
+  const ayes = v.ayes || 0, noes = v.noes || 0, tot = ayes + noes || 1;
+  const bill = entry?.b && data.bills[entry.b];
+  const rebelParty = entry?.r?.[mp.id];
+  const party = rebelParty || partyKey(mp.party);
+  const split = entry?.p?.[party];
+  const splitTxt = split ? `${esc(party)} MPs: ${num(split[0])} Aye, ${num(split[1])} No` : '';
+  const what = explain(v.title);
+  let about = '';
+  if (entry?.a) about += `<p class="text"><b>${entry.by ? 'Proposed by ' + esc(entry.by) : 'The proposal'}:</b> ${esc(entry.a)}</p>`;
+  if (bill?.l) about += `<p class="text"><b>The bill${bill.t ? ' (' + esc(bill.t) + ')' : ''}:</b> ${esc(bill.l.replace(/^A Bill to /i, ''))} <a href="https://bills.parliament.uk/bills/${esc(entry.b)}" target="_blank" rel="noopener">Bill page</a></p>`;
+  if (what) about += `<p class="text explain">${esc(what)}</p>`;
+  return `<li${rebelParty ? ' class="rebel"' : ''}><div class="row"><div class="title"><span class="pill ${how[1]}">${how[0]}</span><a href="https://votes.parliament.uk/votes/commons/division/${esc(v.id)}" target="_blank" rel="noopener">${esc(v.title)}</a></div><span class="when">${fmt(v.date)}</span></div>
+    ${rebelParty ? `<div class="flag">Voted against most of their party (${splitTxt})</div>` : ''}
+    <div class="meta">${ayes > noes ? 'Passed' : 'Rejected'}: ${num(ayes)} Aye, ${num(noes)} No${!rebelParty && splitTxt ? ' · ' + splitTxt : ''}</div>
+    <div class="bar" aria-hidden="true"><i style="width:${(ayes / tot * 100).toFixed(1)}%"></i><s style="width:${(noes / tot * 100).toFixed(1)}%"></s></div>
+    ${about ? `<details><summary>What was this vote about?</summary>${about}</details>` : ''}</li>`;
+}
+
 // ---------- Member ----------
 async function openMember(id) {
   current = {id, loaded: {}};
@@ -120,6 +195,7 @@ async function openMember(id) {
   $('photo').alt = `Portrait of ${m.nameDisplayAs}`;
   $('name').textContent = m.nameDisplayAs;
   const p = m.latestParty || {};
+  current.party = p.name;
   const h = m.latestHouseMembership || {};
   const active = h.membershipStatus?.statusIsActive;
   $('seat').innerHTML = `<span class="party" style="background:#${esc(p.backgroundColour || '777')};color:#${esc(p.foregroundColour || 'fff')}">${esc(p.name)}</span>
@@ -154,7 +230,14 @@ async function loadStats(id) {
     ['Written questions', `${QUESTIONS}/writtenquestions/questions?askingMemberId=${id}&take=1`, d => d.totalResults],
     ['Early day motions', `${MEMBERS}/Members/${id}/Edms?page=1`, d => d.totalResults],
   ];
+  const rebelTile = tiles.length;
   $('stats').innerHTML = tiles.map(([label], i) => `<div class="stat"><b id="stat${i}">…</b><span>${esc(label)}</span></div>`).join('');
+  $('stats').insertAdjacentHTML('beforeend', `<div class="stat"><b id="stat${rebelTile}">…</b><span>Votes against own party</span></div>`);
+  voteData().then(d => {
+    if (current.id !== id) return;
+    const n = Object.values(d.divisions).filter(x => x.r?.[id]).length;
+    $(`stat${rebelTile}`).textContent = Object.keys(d.divisions).length ? num(n) : '–';
+  });
   tiles.forEach(([, url, pick], i) => get(url).then(d => {
     if (current.id !== id) return;
     const v = pick(d);
@@ -163,21 +246,30 @@ async function loadStats(id) {
 }
 
 // ---------- Panels ----------
-loaders.votes = (mp, panel) => pagedList(panel,
-  `<p class="note">How they voted in Commons divisions, newest first. Not voting is common (ministers' duties, pairing, constituency work) and isn't recorded here.</p>`,
-  async page => {
-    const d = await get(`${MEMBERS}/Members/${mp.id}/Voting?house=1&page=${page + 1}`);
-    return {items: (d.items || []).map(i => i.value), total: d.totalResults};
-  },
-  v => {
-    const how = v.actedAsTeller ? ['Teller', 'neutral'] : v.inAffirmativeLobby ? ['Aye', 'aye'] : v.inNegativeLobby ? ['No', 'no'] : ['—', 'neutral'];
-    const tot = (v.numberInFavour || 0) + (v.numberAgainst || 0) || 1;
-    const passed = v.numberInFavour > v.numberAgainst;
-    return `<li><div class="row"><div class="title"><span class="pill ${how[1]}">${how[0]}</span><a href="https://votes.parliament.uk/votes/commons/division/${esc(v.id)}" target="_blank" rel="noopener">${esc(v.title)}</a></div><span class="when">${fmt(v.date)}</span></div>
-      <div class="meta">${passed ? 'Passed' : 'Rejected'}: ${num(v.numberInFavour)} Aye, ${num(v.numberAgainst)} No</div>
-      <div class="bar" aria-hidden="true"><i style="width:${(v.numberInFavour / tot * 100).toFixed(1)}%"></i><s style="width:${(v.numberAgainst / tot * 100).toFixed(1)}%"></s></div></li>`;
-  },
-  'No recorded votes.');
+loaders.votes = async (mp, panel) => {
+  const data = await voteData();
+  const rebelIds = Object.entries(data.divisions).filter(([, d]) => d.r?.[mp.id]).sort((a, b) => b[1].d.localeCompare(a[1].d));
+  const since = data.updated ? ` Party splits cover votes since July 2024, updated ${fmt(data.updated)}.` : '';
+  panel.innerHTML = `<p class="note">How they voted in Commons divisions, newest first. Open a vote to see what it was about. "Against their party" means they voted the opposite way to most MPs of their own party who voted; parties don't publish their whip, and some votes are free votes.${esc(since)}</p>
+    <label class="toggle"><input type="checkbox" id="rebelOnly"> Only votes against their party (${num(rebelIds.length)})</label><div id="voteList"></div>`;
+  const box = panel.querySelector('#voteList');
+  const all = () => pagedList(box, '',
+    async page => {
+      const d = await get(`${MEMBERS}/Members/${mp.id}/Voting?house=1&page=${page + 1}`);
+      const items = (d.items || []).map(i => i.value);
+      const entries = await Promise.all(items.map(v => division(v.id)));
+      return {items: items.map((v, i) => ({v: {id: v.id, title: v.title, date: v.date, aye: v.inAffirmativeLobby, no: v.inNegativeLobby, teller: v.actedAsTeller, ayes: v.numberInFavour, noes: v.numberAgainst}, e: entries[i]})), total: d.totalResults};
+    },
+    ({v, e}) => voteRow(mp, v, e, data), 'No recorded votes.');
+  const rebels = () => {
+    box.innerHTML = rebelIds.length ? `<ul class="list">${rebelIds.map(([id, e]) => {
+      const party = e.r[mp.id], [a, n] = e.p[party] || [0, 0];
+      return voteRow(mp, {id, title: e.t, date: e.d, aye: a < n, no: a > n, ayes: e.y, noes: e.n}, e, data);
+    }).join('')}</ul>` : '<p class="empty">No votes against their party since July 2024.</p>';
+  };
+  panel.querySelector('#rebelOnly').addEventListener('change', ev => ev.target.checked ? rebels() : all());
+  all();
+};
 
 loaders.debates = (mp, panel) => pagedList(panel,
   `<p class="note">Debates they took part in, from Hansard. Links open the full debate.</p>`,

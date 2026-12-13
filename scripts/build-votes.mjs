@@ -11,6 +11,7 @@ const BILLS = 'https://bills-api.parliament.uk/api/v1';
 const START = '2024-07-04';
 const OUT = new URL('../data/votes.json', import.meta.url);
 const REFRESH_DAYS = 21; // re-check recent divisions, which can be corrected after publication
+const VERSION = 2;       // bump when the entry format changes, to rebuild everything
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function get(url, tries = 4) {
@@ -132,7 +133,8 @@ async function describe(div) {
 }
 
 // ---------- main ----------
-const prev = await readFile(OUT, 'utf8').then(JSON.parse).catch(() => ({divisions: {}, bills: {}}));
+let prev = await readFile(OUT, 'utf8').then(JSON.parse).catch(() => null);
+if (prev?.version !== VERSION) prev = {divisions: {}, bills: {}};
 const total = await get(`${VOTES}/divisions.json/searchTotalResults?queryParameters.startDate=${START}`);
 const list = [];
 for (let skip = 0; skip < total; skip += 25) {
@@ -148,7 +150,7 @@ await pool(todo, 6, async d => {
   try {
     const full = await get(`${VOTES}/division/${d.DivisionId}.json`);
     const {parties, rebels} = analyse(full);
-    const entry = {p: parties, r: rebels};
+    const entry = {t: (full.Title || '').replace(/\s+/g, ' ').trim(), d: ymd(full.Date), y: full.AyeCount, n: full.NoCount, p: parties, r: rebels};
     try {
       const {out, bill} = await describe(full);
       Object.assign(entry, out || {});
@@ -159,7 +161,7 @@ await pool(todo, 6, async d => {
 });
 
 await mkdir(new URL('.', OUT), {recursive: true});
-await writeFile(OUT, JSON.stringify({updated: new Date().toISOString(), divisions, bills}));
+await writeFile(OUT, JSON.stringify({version: VERSION, updated: new Date().toISOString(), divisions, bills}));
 const n = Object.keys(divisions).length, withBill = Object.values(divisions).filter(x => x.b).length, withAmend = Object.values(divisions).filter(x => x.a).length;
 console.log(`wrote ${n} divisions (${withBill} linked to a bill, ${withAmend} with amendment text), ${failed} failed`);
 if (failed > todo.length / 2) process.exit(1);
