@@ -8,10 +8,12 @@ import {readFile, writeFile, mkdir} from 'node:fs/promises';
 
 const VOTES = 'https://commonsvotes-api.parliament.uk/data';
 const BILLS = 'https://bills-api.parliament.uk/api/v1';
+const HANSARD = 'https://hansard-api.parliament.uk';
+const DETAIL_DIR = new URL('../data/d/', import.meta.url);
 const START = '2024-07-04';
 const OUT = new URL('../data/votes.json', import.meta.url);
 const REFRESH_DAYS = 21; // re-check recent divisions, which can be corrected after publication
-const VERSION = 5;       // bump when the entry format changes, to rebuild everything
+const VERSION = 6;       // bump when the entry format changes, to rebuild everything
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function get(url, tries = 4) {
@@ -113,7 +115,12 @@ export function analyse(div) {
 function parseTitle(title) {
   const t = title.replace(/\s+/g, ' ').trim();
   const bm = t.match(/^(.*?\bBill(?: \[HL\])?)\b(.*)$/);
-  if (!bm) return {bill: null, rest: t};
+  if (!bm) {
+    // Some titles drop the word "Bill", e.g. "Cyber Security and Resilience (...): Amendment 3".
+    const pm = t.match(/^([^:]{6,}?):\s*(.*)$/);
+    if (pm && !/opposition|motion|ten minute|10 minute|king's speech|^draft /i.test(pm[1])) return {bill: `${pm[1].trim()} Bill`, rest: pm[2], guessed: true};
+    return {bill: null, rest: t};
+  }
   return {bill: bm[1].trim(), rest: bm[2].replace(/^[\s:,-]+/, '')};
 }
 function amendmentRef(rest) {
@@ -130,7 +137,7 @@ const amendCache = new Map();  // billStageId -> amendments[]
 async function billCandidates(name) {
   if (billCache.has(name)) return billCache.get(name);
   const p = (async () => {
-    const s = await get(`${BILLS}/Bills?SearchTerm=${encodeURIComponent(name)}&take=20`);
+    const s = await get(`${BILLS}/Bills?SearchTerm=${encodeURIComponent(name)}&SortOrder=DateUpdatedDescending&take=40`);
     const base = name.replace(/ Bill.*$/, '').toLowerCase();
     const items = (s?.items || []).filter(b => [b.shortTitle, b.formerShortTitle].some(t => (t || '').toLowerCase().startsWith(base)));
     return Promise.all(items.map(async b => {
@@ -166,6 +173,7 @@ async function describe(div) {
   if (!bill) return {};
   const date = ymd(div.Date);
   const cands = await billCandidates(bill);
+  if (!cands.length) return {};
   const sitting = s => (s.stageSittings || []).some(x => ymd(x.date) === date);
   // Several bills can share a name across sessions: pick the one with a Commons sitting on the vote's date.
   const match = cands.find(b => b.stages.some(sitting)) || (cands.length === 1 ? cands[0] : null);
@@ -189,6 +197,47 @@ async function describe(div) {
   return {out, bill: {t: match.shortTitle, l: match.longTitle, ...await overviewCache.get(match.billId)}};
 }
 
+// ---------- what was actually put to the vote (Hansard) ----------
+// The Hansard record of each division gives the exact question put, and the debate it closed gives the
+// mover's own opening explanation ("I beg to move, That ..."). Saved per division in data/d/<id>.json and
+// loaded by the site only when someone opens a vote.
+const textOf = html => clean(String(html || '').replace(/<br\s*\/?>/gi, '\n'));
+async function hansardIndex() {
+  const map = new Map();
+  for (let skip = 0; skip < 5000; skip += 100) {
+    const r = await get(`${HANSARD}/search/divisions.json?queryParameters.house=Commons&queryParameters.startDate=${START}&queryParameters.take=100&queryParameters.skip=${skip}`);
+    for (const d of r?.Results || []) map.set(`${ymd(d.Date)}#${d.Number}`, d);
+    if (!r || (r.Results || []).length < 100) break;
+  }
+  return map;
+}
+const debateCache = new Map();
+const debate = id => { if (!debateCache.has(id)) debateCache.set(id, get(`${HANSARD}/debates/debate/${id}.json`).catch(() => null)); return debateCache.get(id); };
+const cut = (s, n) => s.length > n ? s.slice(0, s.lastIndexOf(' ', n)) + '…' : s;
+
+async function hansardDetail(hd) {
+  const out = {h: `https://hansard.parliament.uk/Commons/${ymd(hd.Date)}/debates/${hd.DebateSectionExtId}/x`, ds: clean(hd.DebateSection)};
+  const before = textOf(hd.TextBeforeVote).replace(/The House divided:?/i, '').trim();
+  const deb = await debate(hd.DebateSectionExtId);
+  const items = deb?.Items || [];
+  const di = items.findIndex(i => i.ItemType === 'Division' && String(i.Value || '').startsWith(`${hd.Number}|`));
+  // The question put: the division's own text, else the nearest motion/amendment wording before it.
+  if (/That |Amendment|Question/i.test(before)) out.q = cut(before, 1500);
+  else if (di > 0) {
+    for (let i = di - 1; i >= Math.max(0, di - 40); i--) {
+      const t = textOf(items[i].Value);
+      if (/^(Question put|Motion made|Amendment proposed|Main Question put)|^That /i.test(t)) { out.q = cut(t, 1500); break; }
+    }
+  }
+  // The mover's opening explanation.
+  const mv = items.find(i => /I beg to move/i.test(i.Value || ''));
+  if (mv) {
+    out.m = cut(textOf(mv.Value), 1800);
+    if (mv.AttributedTo) out.mb = clean(mv.AttributedTo);
+  }
+  return out;
+}
+
 // ---------- main ----------
 let prev = await readFile(OUT, 'utf8').then(JSON.parse).catch(() => null);
 if (prev?.version !== VERSION) prev = {divisions: {}, bills: {}};
@@ -202,6 +251,10 @@ const todo = list.filter(d => !prev.divisions[d.DivisionId] || new Date(d.Date) 
 console.log(`${list.length} divisions, ${todo.length} to (re)build`);
 
 const divisions = {...prev.divisions}, bills = {...prev.bills};
+await mkdir(DETAIL_DIR, {recursive: true});
+const hIndex = await hansardIndex().catch(e => { console.warn(`hansard index: ${e.message}`); return new Map(); });
+console.log(`${hIndex.size} divisions found in Hansard`);
+let withMotion = 0;
 let failed = 0;
 await pool(todo, 6, async d => {
   try {
@@ -213,6 +266,14 @@ await pool(todo, 6, async d => {
       Object.assign(entry, out || {});
       if (bill && out?.b) bills[out.b] = bill;
     } catch (e) { console.warn(`describe ${d.DivisionId}: ${e.message}`); }
+    const hd = hIndex.get(`${ymd(full.Date)}#${full.Number}`);
+    if (hd) {
+      try {
+        const det = await hansardDetail(hd);
+        if (det.q || det.m) { withMotion++; entry.x = 1; }
+        await writeFile(new URL(`${d.DivisionId}.json`, DETAIL_DIR), JSON.stringify(det));
+      } catch (e) { console.warn(`hansard ${d.DivisionId}: ${e.message}`); }
+    }
     divisions[d.DivisionId] = entry;
   } catch (e) { failed++; console.warn(`division ${d.DivisionId}: ${e.message}`); }
 });
@@ -221,5 +282,6 @@ await mkdir(new URL('.', OUT), {recursive: true});
 await writeFile(OUT, JSON.stringify({version: VERSION, updated: new Date().toISOString(), divisions, bills}));
 const n = Object.keys(divisions).length, withBill = Object.values(divisions).filter(x => x.b).length, withAmend = Object.values(divisions).filter(x => x.a).length;
 console.log(`${Object.values(bills).filter(b => b.o).length} of ${Object.keys(bills).length} bills have an explanatory-notes overview`);
+console.log(`${withMotion} of ${todo.length} rebuilt divisions have Hansard motion text`);
 console.log(`wrote ${n} divisions (${withBill} linked to a bill, ${withAmend} with amendment text), ${failed} failed`);
 if (failed > todo.length / 2) process.exit(1);

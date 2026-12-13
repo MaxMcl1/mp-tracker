@@ -7,7 +7,9 @@ const BSKY = 'https://public.api.bsky.app/xrpc';
 const VOTES = 'https://commonsvotes-api.parliament.uk/data';
 // Vote summaries and party splits, rebuilt daily by .github/workflows/update-votes.yml.
 // Read from raw GitHub first so a new build shows up without waiting for Pages to redeploy.
-const VOTE_DATA = ['https://raw.githubusercontent.com/MaxMcl1/mp-tracker/main/data/votes.json', 'data/votes.json'];
+const RAW = 'https://raw.githubusercontent.com/MaxMcl1/mp-tracker/main/';
+const VOTE_DATA = [RAW + 'data/votes.json', 'data/votes.json'];
+const detailUrls = id => [`${RAW}data/d/${id}.json`, `data/d/${id}.json`];
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -181,6 +183,7 @@ function voteRow(mp, v, entry, data) {
     }
     about += `<p class="src">${links.join(' · ')}</p></div>`;
   }
+  if (entry?.x) about = `<div class="hx" data-div="${esc(v.id)}"><p class="src">Loading what was put to the vote…</p></div>` + about;
   if (what) about += `<p class="text explain">${esc(what)}</p>`;
   return `<li${rebelParty ? ' class="rebel"' : ''}><div class="row"><div class="title"><span class="pill ${how[1]}">${how[0]}</span><a href="https://votes.parliament.uk/votes/commons/division/${esc(v.id)}" target="_blank" rel="noopener">${esc(v.title)}</a></div><span class="when">${fmt(v.date)}</span></div>
     ${rebelParty ? `<div class="flag">Voted against most of their party (${splitTxt})</div>` : ''}
@@ -188,6 +191,22 @@ function voteRow(mp, v, entry, data) {
     <div class="bar" aria-hidden="true"><i style="width:${(ayes / tot * 100).toFixed(1)}%"></i><s style="width:${(noes / tot * 100).toFixed(1)}%"></s></div>
     ${about ? `<details><summary>What was this vote about?</summary>${about}</details>` : ''}</li>`;
 }
+
+// Hansard detail for a vote (the question put and the mover's explanation), fetched when a vote is opened.
+const paras = t => esc(t).split(/\n+/).filter(Boolean).map(x => `<p>${x}</p>`).join('');
+document.addEventListener('toggle', async e => {
+  const box = e.target.open && e.target.querySelector?.('.hx[data-div]:not([data-done])');
+  if (!box) return;
+  box.dataset.done = 1;
+  let d = null;
+  for (const u of detailUrls(box.dataset.div)) { try { d = await get(u); break; } catch {} }
+  if (!d) { box.innerHTML = ''; return; }
+  let h = '';
+  if (d.q) h += `<div class="billsum"><b>What MPs voted on</b>${paras(d.q)}</div>`;
+  if (d.m) h += `<div class="billsum"><b>How ${esc(d.mb || 'the mover')} introduced it</b>${paras(d.m)}<p class="src">Opening words of the debate${d.ds ? ' "' + esc(d.ds) + '"' : ''}, from Hansard.${d.h && safeUrl(d.h) ? ` <a href="${esc(safeUrl(d.h))}" target="_blank" rel="noopener">Read the full debate</a>` : ''}</p></div>`;
+  else if (d.h && safeUrl(d.h)) h += `<p class="src"><a href="${esc(safeUrl(d.h))}" target="_blank" rel="noopener">Read the debate in Hansard</a></p>`;
+  box.innerHTML = h;
+}, true);
 
 // ---------- Member ----------
 async function openMember(id) {
