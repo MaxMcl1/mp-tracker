@@ -167,7 +167,20 @@ function voteRow(mp, v, entry, data) {
   const what = explain(v.title);
   let about = '';
   if (entry?.a) about += `<p class="text"><b>${entry.by ? 'Proposed by ' + esc(entry.by) : 'The proposal'}:</b> ${esc(entry.a)}</p>`;
-  if (bill?.l) about += `<p class="text"><b>The bill${bill.t ? ' (' + esc(bill.t) + ')' : ''}:</b> ${esc(bill.l.replace(/^A Bill to /i, ''))} <a href="https://bills.parliament.uk/bills/${esc(entry.b)}" target="_blank" rel="noopener">Bill page</a></p>`;
+  if (bill) {
+    const links = [`<a href="https://bills.parliament.uk/bills/${esc(entry.b)}" target="_blank" rel="noopener">Bill page</a>`];
+    if (bill.en && safeUrl(bill.en)) links.push(`<a href="${esc(safeUrl(bill.en))}" target="_blank" rel="noopener">Explanatory notes</a>`);
+    if (bill.lib && safeUrl(bill.lib)) links.push(`<a href="${esc(safeUrl(bill.lib))}" target="_blank" rel="noopener">Library briefing</a>`);
+    about += `<div class="billsum"><b>What the ${esc(bill.t || 'bill')} does</b>`;
+    if (bill.o?.length) {
+      const items = bill.o.map(t => /^[a-z]{1,3}\.\s/i.test(t) ? `<li>${esc(t.replace(/^[a-z]{1,3}\.\s/i, ''))}</li>` : `<p>${esc(t)}</p>`).join('');
+      about += items.replace(/(?:<li>.*?<\/li>)+/g, m => `<ul>${m}</ul>`);
+      about += `<p class="src">From the government's explanatory notes.</p>`;
+    } else if (bill.l) {
+      about += `<p>${esc(bill.l.replace(/^A Bill to /i, 'It would '))}</p><p class="src">From the bill's long title. No explanatory notes are published for this bill.</p>`;
+    }
+    about += `<p class="src">${links.join(' · ')}</p></div>`;
+  }
   if (what) about += `<p class="text explain">${esc(what)}</p>`;
   return `<li${rebelParty ? ' class="rebel"' : ''}><div class="row"><div class="title"><span class="pill ${how[1]}">${how[0]}</span><a href="https://votes.parliament.uk/votes/commons/division/${esc(v.id)}" target="_blank" rel="noopener">${esc(v.title)}</a></div><span class="when">${fmt(v.date)}</span></div>
     ${rebelParty ? `<div class="flag">Voted against most of their party (${splitTxt})</div>` : ''}

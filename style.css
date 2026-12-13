@@ -83,3 +83,6 @@ h3{font:700 22px/1.2 "Source Serif 4",Georgia,serif;margin:24px 0 8px}
 .toggle input{width:20px;height:20px;accent-color:var(--commons)}
 .explain{color:var(--muted);font-size:15px}
 details .text b{font-weight:600}
+.billsum{background:var(--card);border-radius:8px;padding:10px 14px;margin:10px 0;max-width:75ch}
+.billsum p{margin:6px 0}.billsum ul{margin:6px 0;padding-left:20px}
+.src{color:var(--muted);font-size:13px}

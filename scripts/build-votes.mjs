@@ -11,7 +11,7 @@ const BILLS = 'https://bills-api.parliament.uk/api/v1';
 const START = '2024-07-04';
 const OUT = new URL('../data/votes.json', import.meta.url);
 const REFRESH_DAYS = 21; // re-check recent divisions, which can be corrected after publication
-const VERSION = 2;       // bump when the entry format changes, to rebuild everything
+const VERSION = 3;       // bump when the entry format changes, to rebuild everything
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function get(url, tries = 4) {
@@ -27,6 +27,43 @@ async function get(url, tries = 4) {
     }
   }
 }
+async function getText(url) {
+  for (let i = 1; i <= 3; i++) {
+    try { const r = await fetch(url); if (r.ok) return r.text(); if (r.status === 404) return null; } catch {}
+    await sleep(1000 * i);
+  }
+  return null;
+}
+const decode = s => s.replace(/&nbsp;|&#160;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;|&rsquo;|&#8217;/g, '’').replace(/&lsquo;|&#8216;/g, '‘').replace(/&ldquo;|&#8220;/g, '“').replace(/&rdquo;|&#8221;/g, '”').replace(/&ndash;|&#8211;/g, '–').replace(/&mdash;|&#8212;/g, '—').replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n));
+
+// "Overview of the Bill" from the government's Explanatory Notes: an official plain-English account
+// of what the bill does. Only government bills (and a few others) have them.
+async function overview(billId) {
+  const pubs = await get(`${BILLS}/Bills/${billId}/Publications`).catch(() => null);
+  const notes = (pubs?.publications || []).filter(p => p.publicationType?.name === 'Explanatory Notes')
+    .sort((a, b) => (b.displayDate || '').localeCompare(a.displayDate || ''));
+  const briefing = (pubs?.publications || []).find(p => p.publicationType?.name === 'Briefing papers')?.links?.[0]?.url || null;
+  for (const n of notes) {
+    const first = (n.links || []).map(l => l.url).find(u => /\.html?$/i.test(u || ''));
+    if (!first) continue;
+    const html = await getText(first);
+    if (!html) continue;
+    const href = html.match(/<a[^>]+href="([^"]+)"[^>]*>\s*Overview of the Bill\s*</i)?.[1];
+    const page = href ? await getText(new URL(href, first).href) : html;
+    if (!page) continue;
+    const start = page.search(/Overview of the Bill/i);
+    const body = start >= 0 ? page.slice(start) : page;
+    const paras = [...body.matchAll(/<p[^>]*class="[^"]*ParaNumbered[^"]*"[^>]*>([\s\S]*?)<\/p>/gi)]
+      .map(m => decode(m[1].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim().replace(/^(\d+|[a-z]{1,3}\.|\([a-z]+\))\s+/i, m => /^\d/.test(m) ? '' : m))
+      .filter(Boolean);
+    const out = []; let len = 0;
+    for (const p of paras) { if (len > 1500) break; out.push(p); len += p.length; }
+    if (out.length) return {o: out, en: first, lib: briefing};
+  }
+  return {lib: briefing};
+}
+const overviewCache = new Map();
+
 async function pool(items, n, fn) {
   let i = 0;
   await Promise.all(Array.from({length: n}, async () => { while (i < items.length) { const k = i++; await fn(items[k], k); } }));
@@ -129,7 +166,8 @@ async function describe(div) {
       }
     }
   }
-  return {out, bill: {t: match.shortTitle, l: match.longTitle}};
+  if (!overviewCache.has(match.billId)) overviewCache.set(match.billId, overview(match.billId).catch(() => ({})));
+  return {out, bill: {t: match.shortTitle, l: match.longTitle, ...await overviewCache.get(match.billId)}};
 }
 
 // ---------- main ----------
@@ -163,5 +201,6 @@ await pool(todo, 6, async d => {
 await mkdir(new URL('.', OUT), {recursive: true});
 await writeFile(OUT, JSON.stringify({version: VERSION, updated: new Date().toISOString(), divisions, bills}));
 const n = Object.keys(divisions).length, withBill = Object.values(divisions).filter(x => x.b).length, withAmend = Object.values(divisions).filter(x => x.a).length;
+console.log(`${Object.values(bills).filter(b => b.o).length} of ${Object.keys(bills).length} bills have an explanatory-notes overview`);
 console.log(`wrote ${n} divisions (${withBill} linked to a bill, ${withAmend} with amendment text), ${failed} failed`);
 if (failed > todo.length / 2) process.exit(1);
