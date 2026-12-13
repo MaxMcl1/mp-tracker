@@ -11,7 +11,7 @@ const BILLS = 'https://bills-api.parliament.uk/api/v1';
 const START = '2024-07-04';
 const OUT = new URL('../data/votes.json', import.meta.url);
 const REFRESH_DAYS = 21; // re-check recent divisions, which can be corrected after publication
-const VERSION = 3;       // bump when the entry format changes, to rebuild everything
+const VERSION = 4;       // bump when the entry format changes, to rebuild everything
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function get(url, tries = 4) {
@@ -29,7 +29,11 @@ async function get(url, tries = 4) {
 }
 async function getText(url) {
   for (let i = 1; i <= 3; i++) {
-    try { const r = await fetch(url); if (r.ok) return r.text(); if (r.status === 404) return null; } catch {}
+    try {
+      const r = await fetch(url, {headers: {'User-Agent': 'Mozilla/5.0 (compatible; mp-tracker; +https://github.com/MaxMcl1/mp-tracker)', Accept: 'text/html'}});
+      if (r.ok) return r.text();
+      if (i === 3 || r.status === 404) { console.warn(`getText ${r.status} ${url}`); return null; }
+    } catch (e) { if (i === 3) console.warn(`getText ${e.message} ${url}`); }
     await sleep(1000 * i);
   }
   return null;
