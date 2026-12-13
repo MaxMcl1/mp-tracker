@@ -232,7 +232,7 @@ async function loadStats(id) {
   ];
   const rebelTile = tiles.length;
   $('stats').innerHTML = tiles.map(([label], i) => `<div class="stat"><b id="stat${i}">…</b><span>${esc(label)}</span></div>`).join('');
-  $('stats').insertAdjacentHTML('beforeend', `<div class="stat"><b id="stat${rebelTile}">…</b><span>Votes against own party</span></div>`);
+  $('stats').insertAdjacentHTML('beforeend', `<div class="stat"><b id="stat${rebelTile}">…</b><span>Votes against own party since Jul 2024</span></div>`);
   voteData().then(d => {
     if (current.id !== id) return;
     const n = Object.values(d.divisions).filter(x => x.r?.[id]).length;
